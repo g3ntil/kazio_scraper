@@ -623,7 +623,7 @@ export const OverviewPage: React.FC = () => {
 
                       {hasSalary && (
                         <span className="font-mono text-[11px] bg-[#16813d]/10 text-[#16813d] px-1.5 py-0.5 rounded font-bold">
-                          {job.salary_min ? job.salary_min.toLocaleString() : '0'} - {job.salary_max ? job.salary_max.toLocaleString() : 'N/A'} {job.salary_currency || 'RWF'}
+                          {job.salary_min != null ? job.salary_min.toLocaleString() : '—'} - {job.salary_max != null ? job.salary_max.toLocaleString() : '—'}{job.salary_currency ? ` ${job.salary_currency}` : ''}{job.salary_period ? ` / ${job.salary_period}` : ''}
                         </span>
                       )}
                     </div>

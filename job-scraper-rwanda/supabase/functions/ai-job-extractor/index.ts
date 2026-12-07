@@ -1,5 +1,5 @@
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { applicationDestination, normalizeLocation, supportedDegree } from './quality.ts';
+import { applicationDestination, normalizeLocation, supportedDegree, parseDeadlineDate as parseDeadlineDateQuality, extractDeadlineFromText, parseSalaryFields } from './quality.ts';
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -55,6 +55,7 @@ function buildPrompt(
   vocabulary: string[],
   knownDeadline: boolean,
   knownSalary: boolean,
+  salarySourceText = "",
 ) {
   const vocabBlock = vocabulary.length
     ? `\n\nApproved skill vocabulary — prefer these terms for skills_t1/t2/t3 whenever they genuinely fit; only add a term outside this list when nothing close exists, and keep any new term short (2-4 words, never a full sentence):\n${vocabulary.join(", ")}`
@@ -78,9 +79,11 @@ function buildPrompt(
     `  "is_local_company": boolean — true unless the posting clearly indicates an international/remote-only employer with no Rwanda presence`,
   ];
   if (!knownSalary) {
-    shape.push(`  "salary_min": number or null — ONLY if the posting states or strongly implies a real figure, null otherwise. Never invent a number.`);
-    shape.push(`  "salary_max": number or null — same rule`);
-    shape.push(`  "salary_is_estimated": boolean — true only if you inferred the range from role/experience/industry context rather than the posting stating it directly`);
+    shape.push(`  "salary_min": number or null — only a numeric amount explicitly stated in the posting/source text, never estimate`);
+    shape.push(`  "salary_max": number or null — only a numeric amount explicitly stated in the posting/source text, never estimate`);
+    shape.push(`  "salary_currency": ISO 4217 currency code or null — only when the posting states it (for example RWF or USD)`);
+    shape.push(`  "salary_period": "hour" | "day" | "week" | "month" | "year" | null — only when stated`);
+    shape.push(`  "salary_is_estimated": false — this extractor never estimates salary`);
   }
   if (!knownDeadline) {
     shape.push(`  "deadline": "YYYY-MM-DD" or null — the application deadline if stated anywhere in the text, null if not stated`);
@@ -91,6 +94,7 @@ function buildPrompt(
 TITLE: ${job.title}
 COMPANY: ${job.company ?? "unknown"}
 LOCATION: ${job.location ?? "unknown"}
+SOURCE SALARY TEXT (may be empty): ${salarySourceText.slice(0, 1200) || "not present in a structured field"}
 DESCRIPTION:
 ${job.description.slice(0, 8000)}${vocabBlock}
 
@@ -323,11 +327,68 @@ function getJobInput(cfg: SourceCfg, row: any) {
   };
 }
 
+function validDateParts(year: number, month: number, day: number): string | null {
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) return null;
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function parseDeadlineDate(value: unknown): string | null {
+  if (!value) return null;
+  const s = String(value).trim();
+  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return validDateParts(+m[1], +m[2], +m[3]);
+  m = s.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/);
+  if (m) return validDateParts(+m[3], +m[2], +m[1]); // Rwanda postings use day/month/year.
+  const months: Record<string, number> = { jan:1,feb:2,mar:3,apr:4,may:5,jun:6,jul:7,aug:8,sep:9,oct:10,nov:11,dec:12 };
+  m = s.match(/^(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]+)[,\s-]+(\d{4})$/i);
+  if (m && months[m[2].slice(0,3).toLowerCase()]) return validDateParts(+m[3], months[m[2].slice(0,3).toLowerCase()], +m[1]);
+  m = s.match(/^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?[,]?\s+(\d{4})$/i);
+  if (m && months[m[1].slice(0,3).toLowerCase()]) return validDateParts(+m[3], months[m[1].slice(0,3).toLowerCase()], +m[2]);
+  return null;
+}
+
 function getStructuredDeadline(cfg: SourceCfg, row: any): string | null {
-  const v = cfg.deadline_col ? row[cfg.deadline_col] : null;
-  if (!v) return null;
-  const s = String(v).slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+  return parseDeadlineDateQuality((cfg.deadline_col ? row[cfg.deadline_col] : null) ?? row.submission_deadline ?? row.deadline_raw);
+}
+
+function getDeadlineFromText(text: string): string | null {
+  const re = /(?:application\s+)?(?:deadline|closing\s+date|applications?\s+close(?:s)?|last\s+date\s+to\s+apply|submit(?:ted)?\s+(?:by|before)|apply\s+by|due\s+date)[^\n.]{0,100}?((?:\d{4}-\d{1,2}-\d{1,2})|(?:\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4})|(?:\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?[A-Za-z]+[,]?\s+\d{4})|(?:[A-Za-z]+\s+\d{1,2}(?:st|nd|rd|th)?[,]?\s+\d{4}))/ig;
+  for (const match of text.matchAll(re)) {
+    const date = parseDeadlineDate(match[1]);
+    if (date) return date;
+  }
+  return null;
+}
+
+function getStructuredSalary(row: any) {
+  const raw = row.base_salary_jsonld;
+  let json: any = raw;
+  if (typeof raw === "string") { try { json = JSON.parse(raw); } catch { json = null; } }
+  const value = (v: any) => {
+    const n = typeof v === "number" ? v : Number(String(v ?? "").replace(/[^\d.]/g, ""));
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+  let min = value(json?.minValue ?? json?.value?.minValue ?? json?.value?.value ?? json?.value);
+  let max = value(json?.maxValue ?? json?.value?.maxValue ?? json?.value?.value ?? json?.value);
+  let currency = typeof json?.currency === "string" ? json.currency.toUpperCase() : null;
+  let period = typeof (json?.unitText ?? json?.value?.unitText) === "string" ? String(json?.unitText ?? json?.value?.unitText).toLowerCase() : null;
+  if (period && !["hour", "day", "week", "month", "year"].includes(period)) {
+    period = /hour/.test(period) ? "hour" : /day/.test(period) ? "day" : /week/.test(period) ? "week" : /month/.test(period) ? "month" : /year|annual/.test(period) ? "year" : null;
+  }
+  const text = String(row.salary_raw ?? "").trim();
+  if ((min === null && max === null) && text) {
+    const amounts = [...text.matchAll(/(?:^|\D)(\d{1,3}(?:,\d{3})+|\d{4,})(?:\.\d+)?/g)].map(m => value(m[1])).filter((n): n is number => n !== null);
+    if (amounts.length) { min = amounts[0]; max = amounts.length > 1 ? amounts[1] : amounts[0]; }
+  }
+  const combined = `${text} ${JSON.stringify(json ?? "")}`.toUpperCase();
+  if (!currency) currency = (combined.match(/\b(RWF|USD|EUR|GBP|KES|UGX|TZS|BIF|CDF|ZAR)\b/) ?? [])[1] ?? null;
+  if (!period) {
+    const p = combined.match(/\b(HOURLY|PER HOUR|DAILY|PER DAY|WEEKLY|PER WEEK|MONTHLY|PER MONTH|ANNUAL(?:LY)?|YEARLY|PER YEAR)\b/);
+    if (p) period = /HOUR/.test(p[1]) ? "hour" : /DAY/.test(p[1]) ? "day" : /WEEK/.test(p[1]) ? "week" : /MONTH/.test(p[1]) ? "month" : "year";
+  }
+  if (min !== null && max !== null && min > max) [min, max] = [max, min];
+  return { min, max, currency, period, sourceText: text || (raw ? JSON.stringify(raw) : "") };
 }
 
 function isPast(dateStr: string) {
@@ -351,7 +412,9 @@ async function processRow(cfg: SourceCfg, row: any, vocabulary: string[]) {
   const jobInput = getJobInput(cfg, row);
   const sourceUrl = cfg.url_col ? row[cfg.url_col] : null;
   const structuredDeadline = getStructuredDeadline(cfg, row);
-  const hasStructuredSalary = cfg.salary_flag_col ? row[cfg.salary_flag_col] != null : false;
+  const structuredSalary = parseSalaryFields(row);
+  const hasStructuredSalary = structuredSalary.min !== null || structuredSalary.max !== null;
+  const salarySourceText = structuredSalary.sourceText || (cfg.salary_flag_col && row[cfg.salary_flag_col] ? JSON.stringify(row[cfg.salary_flag_col]) : "");
   let usedAI = false;
 
   try {
@@ -374,11 +437,12 @@ async function processRow(cfg: SourceCfg, row: any, vocabulary: string[]) {
 
     // ---- AI ----
     usedAI = true;
-    const ai = await callAI(buildPrompt(jobInput, vocabulary, structuredDeadline !== null, hasStructuredSalary));
+    const textDeadline = structuredDeadline ?? extractDeadlineFromText(jobInput.description);
+    const ai = await callAI(buildPrompt(jobInput, vocabulary, textDeadline !== null, hasStructuredSalary, salarySourceText));
 
     const contentType = validateEnum(ai.content_type, CONTENT_TYPE_ENUM, "unclear");
-    const aiDeadline = !structuredDeadline && typeof ai.deadline === "string" && /^\d{4}-\d{2}-\d{2}$/.test(ai.deadline) ? ai.deadline : null;
-    const deadline = structuredDeadline ?? aiDeadline;
+    const aiDeadline = !textDeadline ? parseDeadlineDateQuality(ai.deadline) : null;
+    const deadline = textDeadline ?? aiDeadline;
     const isExpired = deadline !== null && isPast(deadline);
 
     if (contentType !== "job") {
@@ -422,7 +486,7 @@ async function processRow(cfg: SourceCfg, row: any, vocabulary: string[]) {
         ? ai.languages_required.filter((l: string) => LANGUAGE_ENUM.includes(l))
         : [],
       deadline,
-      deadline_source: structuredDeadline ? "source_field" : (aiDeadline ? "ai" : null),
+      deadline_source: structuredDeadline ? "source_field" : (textDeadline ? "source_text" : (aiDeadline ? "ai" : null)),
       ai_summary: typeof ai.ai_summary === "string" ? ai.ai_summary : null,
       contact_emails: Array.isArray(ai.contact_emails) ? ai.contact_emails : [],
       is_local_company: ai.is_local_company !== false,
@@ -430,15 +494,17 @@ async function processRow(cfg: SourceCfg, row: any, vocabulary: string[]) {
       extracted_at: nowIso(),
     };
 
-    if (hasStructuredSalary) {
-      insertPayload.salary_min = null;
-      insertPayload.salary_max = null;
-      insertPayload.salary_is_estimated = false;
-    } else {
-      insertPayload.salary_min = typeof ai.salary_min === "number" ? ai.salary_min : null;
-      insertPayload.salary_max = typeof ai.salary_max === "number" ? ai.salary_max : null;
-      insertPayload.salary_is_estimated = Boolean(ai.salary_is_estimated);
-    }
+    const aiMin = typeof ai.salary_min === "number" && ai.salary_min >= 0 ? ai.salary_min : null;
+    const aiMax = typeof ai.salary_max === "number" && ai.salary_max >= 0 ? ai.salary_max : null;
+    let salaryMin = structuredSalary.min ?? aiMin;
+    let salaryMax = structuredSalary.max ?? aiMax;
+    if (salaryMin !== null && salaryMax !== null && salaryMin > salaryMax) [salaryMin, salaryMax] = [salaryMax, salaryMin];
+    insertPayload.salary_min = salaryMin;
+    insertPayload.salary_max = salaryMax;
+    insertPayload.salary_currency = structuredSalary.currency ?? (typeof ai.salary_currency === "string" && /^[A-Z]{3}$/.test(ai.salary_currency.toUpperCase()) ? ai.salary_currency.toUpperCase() : null);
+    const salaryPeriod = structuredSalary.period ?? ai.salary_period;
+    insertPayload.salary_period = ["hour", "day", "week", "month", "year"].includes(salaryPeriod) ? salaryPeriod : null;
+    insertPayload.salary_is_estimated = false;
 
     const { data: inserted, error: insertErr } = await supabase.from("jobs").insert(insertPayload).select("id").single();
     if (insertErr) {

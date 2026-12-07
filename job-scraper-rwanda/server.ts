@@ -32,7 +32,7 @@ const supabase = supabaseAdmin;
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT || 3000);
 
   app.use('/api', localAdminBoundary(PORT));
   app.use(express.json({ limit: "50mb" }));
@@ -140,7 +140,7 @@ async function startServer() {
     res.json({ ...pipeline, syncing: syncAllRunning || syncLocks.size > 0,
       cached: Object.fromEntries(Object.entries(localScrapedStore).map(([key, rows]) => [key, rows.length])) });
   });
-  app.get('/api/pipeline/jobs', async (_req, res) => {
+  app.get('/api/pipeline/jobs', async (req, res) => {
     if (!supabase) return res.status(503).json({ error: 'Supabase is not configured.' });
     try {
       const jobs: any[] = [];
@@ -153,8 +153,21 @@ async function startServer() {
             .select(`${config.key},extraction_status,extraction_error,promoted_job_id`)
             .in(config.key, chunk.map(job => job.key));
           if (error) throw error;
-          jobs.push(...chunk.map(job => ({ ...job, ...((data || []) as any[]).find((row: any) => row[config.key] === job.key) })));
+          jobs.push(...chunk.map(job => {
+            const current = ((data || []) as any[]).find(row => row[config.key] === job.key);
+            return { ...job, ...current, extraction_status: current?.extraction_status ?? null };
+          }));
         }
+      }
+      if (req.query.includePublished === '1') {
+        const ids = [...new Set(jobs.filter(job => job.extraction_status === 'done' && job.promoted_job_id).map(job => job.promoted_job_id))];
+        const published = new Map();
+        for (let i = 0; i < ids.length; i += 100) {
+          const { data, error } = await supabase.from('jobs').select('id,title,job_url,scraped_at,deadline,salary_min,salary_max,salary_currency,salary_period').in('id', ids.slice(i, i + 100));
+          if (error) throw error;
+          for (const job of data || []) published.set(job.id, job);
+        }
+        return res.json(jobs.map(job => ({ ...job, published: published.get(job.promoted_job_id) ?? null })));
       }
       res.json(jobs);
     } catch (error: any) { res.status(502).json({ error: error.message }); }
@@ -1607,11 +1620,12 @@ async function startServer() {
       }
 
       const inserted: any[] = [];
+      const syncStartedAt = new Date().toISOString();
       await insertNewRows(supabase, targetTable, onConflictKey, allRows, rows => {
         inserted.push(...rows);
         pipeline.addedJobs.push(...rows.map(row => ({ source, table: targetTable, key: row[onConflictKey],
           title: row.title_clean || row.title || row.title_raw, url: row.source_url || row.job_url,
-          addedAt: new Date().toISOString(), extraction_status: row.extraction_status })));
+          addedAt: new Date().toISOString(), syncStartedAt, extraction_status: row.extraction_status })));
         pipeline.sources[source].added += rows.length;
         savePipeline();
       });
@@ -2496,8 +2510,9 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "127.0.0.1", () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server listening on port ${PORT}`);
   });
 }
 

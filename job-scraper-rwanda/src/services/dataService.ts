@@ -1772,7 +1772,7 @@ export async function fetchActiveCompleteJobs(limit: number = 6): Promise<JobRow
     const today = new Date().toISOString().slice(0, 10);
     const { data, error } = await supabase
       .from('jobs')
-      .select('id, title, company, location, deadline, job_url, scraped_at, is_active, ai_summary, industry, job_function, experience_level_new, salary_min, salary_max')
+      .select('id, title, company, location, deadline, job_url, scraped_at, is_active, ai_summary, industry, job_function, experience_level_new, salary_min, salary_max, salary_currency, salary_period')
       .eq('is_active', true)
       .not('ai_summary', 'is', null)
       .or(`deadline.gte.${today},deadline.is.null`)

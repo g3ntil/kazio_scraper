@@ -11,6 +11,14 @@ JobWeb Rwanda is excluded by user request, including its direct scraping endpoin
 
 Completed scrape buffers and the inserted-job ledger are checkpointed to ignored `output/pipeline-session.json`. Browser refreshes reconnect to server progress. After a server restart, unfinished runs are marked for review; start a new scrape to finish them. This is a local single-server workflow, not a distributed worker queue.
 
+## Daily scrape and email
+
+From this directory, run `npm run daily`. The command starts the local scraper server if needed and uses the dashboard's existing four-source scrape and sync endpoints. It checks extraction every 30 seconds for up to 20 minutes after sync. The digest lists the title, source, and posting link for jobs confirmed as newly added to the main `jobs` table. Expired postings, non-jobs, and duplicates are excluded. Jobs that are still waiting or failed extraction stay queued for a later run; the digest can send any jobs that were confirmed before the wait ended. If the dashboard was already open when this feature was added, restart its server after any active scrape finishes.
+
+To enable delivery, set `RESEND_API_KEY`, `JOB_DIGEST_FROM` (a sender on a verified Resend domain), and `JOB_DIGEST_TO` (the recipient) in this directory's ignored `.env`. Check that all three settings are present with `node scripts/daily-digest.mjs --check`. The daily report also sends when no newly extracted jobs are confirmed. Keep both `output/daily-digest.json` and `output/pipeline-session.json` to preserve delivery history and pending jobs.
+
+On this PC, Windows Task Scheduler runs **Kazio Daily Job Digest** at 7:00 a.m. Johannesburg time. If the PC is off at 7:00 a.m., it catches up when you sign in later that day. Once Resend accepts the day's report, later sign-ins skip that day's run. Task output is saved to `output/daily-digest.log`.
+
 Detail requests have a 60-second timeout and up to three attempts with backoff. Readiness requires at least 100 characters of description text. This catches empty/loading/placeholder responses; it is not a guarantee that every posting is factually complete. Ndangira supports both the older markup and the observed October 2026 `.nd-content` layout. Current listing slugs are used as IDs because their trailing numbers are deadline years, not unique post IDs.
 
 ## Verification

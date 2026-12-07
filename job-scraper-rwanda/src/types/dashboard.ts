@@ -241,6 +241,9 @@ export interface JobRow {
   min_degree: string | null;
   salary_min: number | null;
   salary_max: number | null;
+  salary_currency: string | null;
+  salary_period: string | null;
+  ai_summary?: string | null;
   deadline_source: string | null;
   scraped_at: string | null;
   duplicate_of_job_id: string | number | null;
