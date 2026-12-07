@@ -34,6 +34,9 @@ test('salary extraction keeps explicit amounts and currency without estimating',
   assert.deepEqual(parseSalaryFields({ salary_raw: 'RWF 500,000 - 700,000 per month' }), {
     min: 500000, max: 700000, currency: 'RWF', period: 'month', sourceText: 'RWF 500,000 - 700,000 per month',
   });
+  assert.deepEqual(parseSalaryFields({ salary_raw: 'RWF 500 000 - 700 000 monthly' }), {
+    min: 500000, max: 700000, currency: 'RWF', period: 'month', sourceText: 'RWF 500 000 - 700 000 monthly',
+  });
   assert.deepEqual(parseSalaryFields({ base_salary_jsonld: { currency: 'RWF', value: { minValue: 400000, maxValue: 800000, unitText: 'MONTH' } } }), {
     min: 400000, max: 800000, currency: 'RWF', period: 'month', sourceText: '{"currency":"RWF","value":{"minValue":400000,"maxValue":800000,"unitText":"MONTH"}}',
   });

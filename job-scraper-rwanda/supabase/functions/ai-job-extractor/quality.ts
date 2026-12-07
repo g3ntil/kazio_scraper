@@ -47,7 +47,7 @@ export function parseSalaryFields(row: Record<string, any>) {
   }
   const text = String(row.salary_raw ?? '').trim();
   if (min === null && max === null && text) {
-    const amounts = [...text.matchAll(/(?:^|\D)(\d{1,3}(?:,\d{3})+|\d{4,})(?:\.\d+)?/g)].map(m => value(m[1])).filter((n): n is number => n !== null);
+    const amounts = [...text.matchAll(/(?:^|\D)(\d{1,3}(?:[ ,]\d{3})+|\d{4,})(?:\.\d+)?/g)].map(m => value(m[1])).filter((n): n is number => n !== null);
     if (amounts.length) { min = amounts[0]; max = amounts.length > 1 ? amounts[1] : amounts[0]; }
   }
   const combined = `${text} ${JSON.stringify(json ?? '')}`.toUpperCase();
