@@ -458,6 +458,20 @@ async function processRow(cfg: SourceCfg, row: any, vocabulary: string[]) {
       return { status: "skipped_expired", usedAI };
     }
 
+    // A deadline is a required production field. Preserve this source row for
+    // review, but never create an active job from an unconfirmed date.
+    if (!deadline) {
+      const error = "required_field_missing:deadline; no application deadline was confirmed in source fields, posting text, or AI extraction";
+      const patch: Record<string, unknown> = {
+        extraction_status: "failed",
+        extraction_error: error,
+        extracted_at: nowIso(),
+      };
+      if (cfg.has_content_type) patch.content_type = contentType;
+      await mark(patch);
+      return { status: "failed", error, usedAI };
+    }
+
     const aiCompanyDesc = typeof ai.company_description === "string" && ai.company_description.trim().length > 0
       ? ai.company_description.trim()
       : null;

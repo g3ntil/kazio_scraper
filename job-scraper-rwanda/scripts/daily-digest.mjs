@@ -187,13 +187,17 @@ async function main() {
     const ready = candidates.filter(job => classifyExtraction(job) === 'ready' && !sent.has(job.promoted_job_id));
     const jobs = [...new Map(ready.map(job => [job.promoted_job_id, { ...job, title: job.published.title, url: job.published.job_url }])).values()];
     const excluded = candidates.filter(job => classifyExtraction(job) === 'excluded' || sent.has(job.promoted_job_id));
+    const qualityHeld = candidates.filter(job => classifyExtraction(job) === 'quality_hold');
     if (excluded.length) {
       state.seen.push(...excluded.map(identity));
       await save(state);
     }
     const waiting = tracked.size - candidates.length + candidates.filter(job => classifyExtraction(job) === 'waiting').length;
     const failed = candidates.filter(job => classifyExtraction(job) === 'failed').length;
-    if (waiting || failed) failures.push(`Extraction: ${waiting} waiting, ${failed} failed. These jobs remain queued for a later run.`);
+    const deadlineFailures = candidates.filter(job => classifyExtraction(job) === 'failed' && /required_field_missing:deadline/i.test(job.extraction_error || '')).length;
+    if (waiting || failed) failures.push(`Extraction: ${waiting} still processing, ${failed} failed. Failed rows need a source correction or review before they can be published.`);
+    if (deadlineFailures) failures.push(`Quality gate: ${deadlineFailures} job${deadlineFailures === 1 ? '' : 's'} held because no valid application deadline was confirmed. They were not published.`);
+    if (qualityHeld.length) failures.push(`Quality gate: ${qualityHeld.length} completed job${qualityHeld.length === 1 ? '' : 's'} held because no valid application deadline was confirmed. These jobs were not published in this email.`);
     if (!canSend) throw new Error(`Email settings are missing. ${jobs.length} newly extracted jobs remain queued.`);
     if (jobs.length || state.lastReportDate !== day) {
       const ids = ready.map(identity);
