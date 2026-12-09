@@ -18,6 +18,20 @@ export function classifyExtraction(job) {
   return published >= saved ? 'ready' : 'excluded';
 }
 
+export function toDigestJob(job) {
+  const published = job.published ?? {};
+  return {
+    ...job,
+    title: published.title,
+    url: published.job_url,
+    deadline: published.deadline,
+    salary_min: published.salary_min,
+    salary_max: published.salary_max,
+    salary_currency: published.salary_currency,
+    salary_period: published.salary_period,
+  };
+}
+
 function isValidDeadline(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const date = new Date(`${value}T00:00:00.000Z`);

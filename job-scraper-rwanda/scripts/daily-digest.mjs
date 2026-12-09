@@ -4,7 +4,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { classifyExtraction } from './digest-extraction.mjs';
+import { classifyExtraction, toDigestJob } from './digest-extraction.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const port = Number(process.env.PORT || 3000);
@@ -185,7 +185,7 @@ async function main() {
     }
     const sent = new Set(state.publishedIds ?? []);
     const ready = candidates.filter(job => classifyExtraction(job) === 'ready' && !sent.has(job.promoted_job_id));
-    const jobs = [...new Map(ready.map(job => [job.promoted_job_id, { ...job, title: job.published.title, url: job.published.job_url }])).values()];
+    const jobs = [...new Map(ready.map(job => [job.promoted_job_id, toDigestJob(job)])).values()];
     const excluded = candidates.filter(job => classifyExtraction(job) === 'excluded' || sent.has(job.promoted_job_id));
     const qualityHeld = candidates.filter(job => classifyExtraction(job) === 'quality_hold');
     if (excluded.length) {
@@ -195,7 +195,8 @@ async function main() {
     const waiting = tracked.size - candidates.length + candidates.filter(job => classifyExtraction(job) === 'waiting').length;
     const failed = candidates.filter(job => classifyExtraction(job) === 'failed').length;
     const deadlineFailures = candidates.filter(job => classifyExtraction(job) === 'failed' && /required_field_missing:deadline/i.test(job.extraction_error || '')).length;
-    if (waiting || failed) failures.push(`Extraction: ${waiting} still processing, ${failed} failed. Failed rows need a source correction or review before they can be published.`);
+    if (waiting) failures.push(`Extraction: ${waiting} job${waiting === 1 ? '' : 's'} still processing after the 20-minute wait. They remain queued for retry and were not included in this email.`);
+    if (failed) failures.push(`Extraction: ${failed} job${failed === 1 ? '' : 's'} failed and were not published. They need a source correction or review before retry.`);
     if (deadlineFailures) failures.push(`Quality gate: ${deadlineFailures} job${deadlineFailures === 1 ? '' : 's'} held because no valid application deadline was confirmed. They were not published.`);
     if (qualityHeld.length) failures.push(`Quality gate: ${qualityHeld.length} completed job${qualityHeld.length === 1 ? '' : 's'} held because no valid application deadline was confirmed. These jobs were not published in this email.`);
     if (!canSend) throw new Error(`Email settings are missing. ${jobs.length} newly extracted jobs remain queued.`);
@@ -216,7 +217,7 @@ async function main() {
       await save(state);
       await acknowledge();
     }
-    if (failures.length) throw new Error(failures.join('; '));
+    if (failures.length) console.warn(`Daily report sent with ${failures.length} warning${failures.length === 1 ? '' : 's'}. See the report notes for details.`);
   } finally { child?.kill(); }
 }
 

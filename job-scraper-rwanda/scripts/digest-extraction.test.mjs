@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classifyExtraction } from './digest-extraction.mjs';
+import { classifyExtraction, toDigestJob } from './digest-extraction.mjs';
 
 const syncStartedAt = '2026-11-12T05:00:00Z';
 const addedAt = '2026-11-12T05:00:02Z';
@@ -24,6 +24,28 @@ test('holds completed jobs with a missing or malformed deadline out of the email
   assert.equal(classifyExtraction({ ...promoted, published: published('2026-11-12T05:00:01Z') }), 'quality_hold');
   assert.equal(classifyExtraction({ ...promoted, published: { scraped_at: '2026-11-12T05:00:01Z', deadline: 'next Friday' } }), 'quality_hold');
   assert.equal(classifyExtraction({ ...promoted, published: { scraped_at: '2026-11-12T05:00:01Z', deadline: '2026-11-31' } }), 'quality_hold');
+});
+
+test('uses canonical published deadline and salary fields in the digest', () => {
+  const mapped = toDigestJob({
+    deadline: null,
+    salary_min: null,
+    published: {
+      title: 'Engineer',
+      job_url: 'https://example.test/job',
+      deadline: '2026-12-31',
+      salary_min: 2645,
+      salary_max: 3095,
+      salary_currency: 'USD',
+      salary_period: 'month',
+    },
+  });
+
+  assert.equal(mapped.deadline, '2026-12-31');
+  assert.equal(mapped.salary_min, 2645);
+  assert.equal(mapped.salary_max, 3095);
+  assert.equal(mapped.salary_currency, 'USD');
+  assert.equal(mapped.salary_period, 'month');
 });
 
 test('allows a completed job with a confirmed structured date', () => {
